@@ -1362,6 +1362,11 @@ export default function App({
           >
             Histórico
           </button>
+          {!souFuncionario && (
+            <button className={aba === 'tf' ? 'aba on' : 'aba'} onClick={() => setAba('tf')}>
+              📄 TF
+            </button>
+          )}
           {abasVisiveis.map((k) => (
             <button
               key={k}
@@ -1498,6 +1503,18 @@ export default function App({
 
       {aba === 'historico' && (
         <AbaHistorico historico={historico} onReverter={reverter} />
+      )}
+
+      {aba === 'tf' && !souFuncionario && (
+        <AbaTF
+          donoId={donoId}
+          loja={distribuidora?.nome || 'Comanda'}
+          cervejas={cervejas}
+          abertas={clientes}
+          caixas={caixas}
+          virada={virada}
+          diaAtual={diaAtual}
+        />
       )}
 
       {abasExtra.includes(aba) &&
@@ -7130,6 +7147,633 @@ function Relatorio({
         </>
       )}
     </main>
+  )
+}
+
+// ============================================================================
+//  TF — RELATÓRIO DO MÊS PRO CONTADOR  (só o login de DONO vê)
+// ============================================================================
+// Tudo o que o app já sabe, fechado por mês, no formato que o contador pede:
+// quanto vendeu, quanto entrou (por forma de pagamento), dia a dia, produtos,
+// compras de mercadoria (entradas do Estoque), perdas e a conferência da gaveta.
+// Sai em PDF (imprimir → salvar em PDF), planilha (CSV que o Excel abre) e um
+// resumo pro WhatsApp.
+//
+// NÃO é documento fiscal — é o relatório gerencial. Nota fiscal (XML de NFC-e)
+// é outro passo, que precisa de certificado digital e SEFAZ.
+//
+// Os números saem das MESMAS contas do Relatório (`calcularCaixa`, janelas por
+// noite do bar), então o TF e o Relatório nunca discordam.
+const MESES = [
+  'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+  'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro',
+]
+const nomeMes = (mes) => {
+  const [a, m] = mes.split('-').map(Number)
+  return `${MESES[m - 1]} de ${a}`
+}
+function somaMes(mes, n) {
+  const [a, m] = mes.split('-').map(Number)
+  const d = new Date(a, m - 1 + n, 1)
+  return `${d.getFullYear()}-${dd2(d.getMonth() + 1)}`
+}
+const DIA_SEMANA = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb']
+const diaSemana = (dia) => {
+  const [a, m, d] = dia.split('-').map(Number)
+  return DIA_SEMANA[new Date(a, m - 1, d).getDay()]
+}
+const numBR = (n) => Number(n || 0).toFixed(2).replace('.', ',')
+const nomeProduto = (c) => (c.tamanho ? `${c.nome} ${c.tamanho}` : c.nome)
+const dataCurta = (ts) => new Date(ts).toLocaleDateString('pt-BR')
+// coluna da forma de pagamento: sem forma registrada vira "outro"
+const chaveForma = (id) => id || 'outro'
+
+// Busca o mês inteiro no banco (o app só guarda 30 dias na memória).
+function useDadosTF(donoId, primeira, ultima) {
+  const chave = `${primeira}|${ultima}`
+  const [estado, setEstado] = useState({ chave: null, dados: null, erro: null })
+  const [tentativa, setTentativa] = useState(0)
+  useEffect(() => {
+    if (!isConfigured) return
+    let vivo = true
+    const meu = (q) => (donoId ? q.eq('distribuidora_id', donoId) : q)
+    const ini = new Date(viradaDe(somaDia(primeira, -1))).toISOString()
+    const fim = new Date(viradaDe(somaDia(ultima, 2))).toISOString()
+    Promise.all([
+      buscarPeriodo(donoId, primeira, ultima),
+      // entradas de estoque: só existe com o módulo Estoque; sem ele vem vazio
+      buscarTodas(() =>
+        meu(supabase.from('estoque_entradas').select('*'))
+          .gte('created_at', ini).lt('created_at', fim)
+          .order('created_at').order('id')
+      ).catch(() => []),
+    ])
+      .then(([p, entradas]) => vivo && setEstado({ chave, dados: { ...p, entradas }, erro: null }))
+      .catch((e) => vivo && setEstado({ chave, dados: null, erro: motivoDoErro(e) }))
+    return () => {
+      vivo = false
+    }
+  }, [chave, donoId, tentativa])
+  const atual = estado.chave === chave ? estado : { chave, dados: null, erro: null }
+  return { ...atual, recarregar: () => setTentativa((t) => t + 1) }
+}
+
+// Faz TODAS as contas do mês. Pura: entra dado, sai número.
+function montarTF({ dados, primeira, ultima, cervejas, abertas, caixasApp, virada, agora }) {
+  const { consumos, pagas, parciais, perdas, entradas } = dados
+  const mc = new Map(caixasApp.map((c) => [c.id, c]))
+  for (const c of dados.caixas || []) mc.set(c.id, c)
+  const caixas = [...mc.values()]
+  const inicio = janelaDoDia(primeira, caixas, virada, agora).inicio
+  const fim = janelaDoDia(ultima, caixas, virada, agora).fim
+  const dentroDe = (ts, i, f) => {
+    const t = new Date(ts).getTime()
+    return t >= i && t <= f
+  }
+  const dentro = (ts) => dentroDe(ts, inicio, fim)
+
+  const totalPorCliente = new Map()
+  for (const c of consumos)
+    totalPorCliente.set(c.cliente_id, (totalPorCliente.get(c.cliente_id) || 0) + Number(c.preco_unit) * c.quantidade)
+  const parcialPorCliente = new Map()
+  for (const p of parciais)
+    parcialPorCliente.set(p.cliente_id, (parcialPorCliente.get(p.cliente_id) || 0) + Number(p.valor || 0))
+  const clientePorId = new Map()
+  for (const c of pagas) clientePorId.set(c.id, c)
+  for (const c of abertas) clientePorId.set(c.id, c)
+
+  const custoPorNome = new Map()
+  for (const c of cervejas)
+    if (c.custo_caixa && c.unidades_caixa)
+      custoPorNome.set(nomeProduto(c), Number(c.custo_caixa) / Number(c.unidades_caixa))
+
+  // ---- vendas do mês
+  const vendas = consumos.filter((c) => dentro(c.created_at))
+  let vendido = 0
+  let itens = 0
+  let custoVendido = 0
+  let vendaComCusto = 0
+  let itensComCusto = 0
+  const nComanda = new Set()
+  const nBalcao = new Set()
+  let fatBalcao = 0
+  const porProduto = new Map()
+  for (const c of vendas) {
+    const val = Number(c.preco_unit) * c.quantidade
+    vendido += val
+    itens += c.quantidade
+    if (ehBalcao(clientePorId.get(c.cliente_id))) {
+      nBalcao.add(c.cliente_id)
+      fatBalcao += val
+    } else nComanda.add(c.cliente_id)
+    const cu = custoPorNome.get(c.beer_nome)
+    if (cu != null) {
+      custoVendido += cu * c.quantidade
+      vendaComCusto += val
+      itensComCusto += c.quantidade
+    }
+    if (!porProduto.has(c.beer_nome)) porProduto.set(c.beer_nome, { nome: c.beer_nome, qtd: 0, total: 0 })
+    const p = porProduto.get(c.beer_nome)
+    p.qtd += c.quantidade
+    p.total += val
+  }
+  const produtos = [...porProduto.values()].sort((a, b) => b.total - a.total)
+  const nVendas = nComanda.size + nBalcao.size
+
+  // ---- recebido no mês, por forma (a mesma conta do caixa do Relatório)
+  const caixaMes = calcularCaixa({ pagas, abertas: [], parciais, totalPorCliente, parcialPorCliente, inicio, fim })
+  const colunas = FORMAS_PAGAMENTO.map((f) => f.id)
+  for (const f of caixaMes.formas) if (!colunas.includes(chaveForma(f.id))) colunas.push(chaveForma(f.id))
+  const formas = colunas.map((k) => {
+    const achou = caixaMes.formas.find((f) => chaveForma(f.id) === k)
+    return { id: k, nome: k === 'outro' ? 'Não informado' : nomeForma(k), valor: achou ? achou.valor : 0 }
+  })
+
+  // ---- vendido no mês e ainda não pago (comandas que continuam abertas)
+  let aReceber = 0
+  let nAReceber = 0
+  const abertasNoMes = new Set(vendas.map((v) => v.cliente_id))
+  for (const a of abertas) {
+    if (!abertasNoMes.has(a.id)) continue
+    const falta = Math.max(0, (totalPorCliente.get(a.id) || 0) - (parcialPorCliente.get(a.id) || 0))
+    if (falta > 0.009) {
+      aReceber += falta
+      nAReceber++
+    }
+  }
+
+  // ---- dia a dia (noite do bar)
+  const dias = []
+  for (let d = primeira; d <= ultima; d = somaDia(d, 1)) {
+    const j = janelaDoDia(d, caixas, virada, agora)
+    let v = 0
+    const vs = new Set()
+    for (const c of vendas)
+      if (dentroDe(c.created_at, j.inicio, j.fim)) {
+        v += Number(c.preco_unit) * c.quantidade
+        vs.add(c.cliente_id)
+      }
+    const cx = calcularCaixa({ pagas, abertas: [], parciais, totalPorCliente, parcialPorCliente, inicio: j.inicio, fim: j.fim })
+    const porForma = {}
+    for (const f of cx.formas) porForma[chaveForma(f.id)] = (porForma[chaveForma(f.id)] || 0) + f.valor
+    // gaveta: troco + dinheiro recebido = o que tinha que ter; contado = o que ele contou
+    const ult = ultimoCaixaDe(caixas, d)
+    const contado = ult && ult.contado != null ? Number(ult.contado) : null
+    const fundo = primeiroCaixaDe(caixas, d) ? fundoDaNoite(caixas, d) : null
+    const esperado = fundo != null ? fundo + (porForma.dinheiro || 0) : null
+    if (v > 0.009 || cx.recebido > 0.009 || contado != null)
+      dias.push({
+        dia: d,
+        vendido: v,
+        nVendas: vs.size,
+        recebido: cx.recebido,
+        porForma,
+        fundo,
+        esperado,
+        contado,
+        diferenca: contado != null && esperado != null ? contado - esperado : null,
+      })
+  }
+  const gaveta = dias.filter((d) => d.contado != null)
+
+  // ---- compras de mercadoria (entradas do Estoque)
+  // Recontagem não é compra (é o dono acertando o número), e a quantidade que
+  // entra junto com o cadastro do produto é o estoque que já existia.
+  const cervPorId = new Map(cervejas.map((c) => [c.id, c]))
+  const compras = []
+  let nIniciais = 0
+  for (const e of entradas || []) {
+    if (!dentro(e.created_at) || e.obs === 'recontagem') continue
+    const c = cervPorId.get(e.cerveja_id)
+    const inicial =
+      e.obs === 'contagem inicial' ||
+      (c?.created_at && Math.abs(new Date(e.created_at) - new Date(c.created_at)) < 2 * 60 * 1000)
+    if (inicial) {
+      nIniciais++
+      continue
+    }
+    let custo = null
+    if (e.custo_caixa != null) {
+      if (e.caixas) custo = Number(e.caixas) * Number(e.custo_caixa)
+      else if (c?.unidades_caixa) custo = (e.unidades * Number(e.custo_caixa)) / Number(c.unidades_caixa)
+    }
+    compras.push({
+      quando: e.created_at,
+      nome: c ? nomeProduto(c) : 'Produto apagado do cadastro',
+      unidades: e.unidades,
+      caixas: e.caixas,
+      custo,
+    })
+  }
+  const totalCompras = compras.reduce((s, x) => s + (x.custo || 0), 0)
+  const comprasSemCusto = compras.filter((x) => x.custo == null).length
+
+  // ---- perdas (quebrou, venceu...) — valor pelo preço de venda
+  const listaPerdas = (perdas || [])
+    .filter((p) => dentro(p.created_at))
+    .map((p) => ({
+      quando: p.created_at,
+      nome: p.beer_nome,
+      qtd: p.quantidade,
+      motivo: p.motivo || '',
+      valor: Number(p.preco_unit || 0) * p.quantidade,
+    }))
+  const totalPerdas = listaPerdas.reduce((s, p) => s + p.valor, 0)
+
+  return {
+    inicio,
+    fim,
+    vendido,
+    itens,
+    nVendas,
+    nComanda: nComanda.size,
+    nBalcao: nBalcao.size,
+    fatBalcao,
+    ticket: nVendas ? vendido / nVendas : 0,
+    temCusto: itensComCusto > 0,
+    custoVendido,
+    lucroBruto: vendaComCusto - custoVendido,
+    custoParcial: itensComCusto < itens,
+    recebido: caixaMes.recebido,
+    formas,
+    colunas,
+    aReceber,
+    nAReceber,
+    dias,
+    gaveta,
+    produtos,
+    compras,
+    totalCompras,
+    comprasSemCusto,
+    nIniciais,
+    perdas: listaPerdas,
+    totalPerdas,
+  }
+}
+
+// planilha: CSV com ";" e vírgula decimal — é o que o Excel em português abre
+// direto, com acento certo (o BOM no começo avisa que é UTF-8)
+function csvTF(r, { loja, mes, primeira, ultima }) {
+  const L = []
+  const linha = (...cols) =>
+    L.push(cols.map((c) => {
+      const s = c == null ? '' : String(c)
+      return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+    }).join(';'))
+  const nomesCol = r.colunas.map((k) => r.formas.find((f) => f.id === k)?.nome || k)
+  linha(`TF - Relatório mensal pro contador - ${loja}`)
+  linha('Mês', nomeMes(mes), 'Período', `${diaComAno(primeira)} a ${diaComAno(ultima)}`)
+  linha('Gerado em', new Date().toLocaleString('pt-BR'))
+  linha('Relatório gerencial de vendas - não é documento fiscal')
+  linha()
+  linha('RESUMO')
+  linha('Vendido no mês', numBR(r.vendido))
+  linha('Recebido no mês', numBR(r.recebido))
+  linha('A receber (comandas ainda abertas)', numBR(r.aReceber))
+  linha('Nº de vendas (comandas + balcão)', r.nVendas)
+  linha('Itens vendidos', r.itens)
+  linha('Ticket médio', numBR(r.ticket))
+  if (r.temCusto) {
+    linha('Custo da mercadoria vendida (estimado)', numBR(r.custoVendido))
+    linha('Lucro bruto (estimado)', numBR(r.lucroBruto))
+  }
+  linha('Compras de mercadoria', numBR(r.totalCompras))
+  linha('Perdas (preço de venda)', numBR(r.totalPerdas))
+  linha()
+  linha('RECEBIDO POR FORMA DE PAGAMENTO')
+  linha('Forma', 'Valor', '%')
+  for (const f of r.formas)
+    linha(f.nome, numBR(f.valor), r.recebido ? numBR((f.valor / r.recebido) * 100) : '0,00')
+  linha('TOTAL', numBR(r.recebido))
+  linha()
+  linha('MOVIMENTO POR DIA')
+  linha('Dia', 'Semana', 'Nº vendas', 'Vendido', ...nomesCol, 'Recebido')
+  for (const d of r.dias)
+    linha(diaComAno(d.dia), diaSemana(d.dia), d.nVendas, numBR(d.vendido), ...r.colunas.map((k) => numBR(d.porForma[k] || 0)), numBR(d.recebido))
+  linha('TOTAL', '', r.nVendas, numBR(r.vendido), ...r.formas.map((f) => numBR(f.valor)), numBR(r.recebido))
+  linha()
+  linha('PRODUTOS VENDIDOS')
+  linha('Produto', 'Quantidade', 'Preço médio', 'Total')
+  for (const p of r.produtos) linha(p.nome, p.qtd, numBR(p.total / p.qtd), numBR(p.total))
+  linha('TOTAL', r.itens, '', numBR(r.vendido))
+  linha()
+  linha('COMPRAS / ENTRADAS DE MERCADORIA')
+  linha('Data', 'Produto', 'Unidades', 'Caixas', 'Custo')
+  for (const c of r.compras) linha(dataCurta(c.quando), c.nome, c.unidades, c.caixas ?? '', c.custo == null ? 'sem custo' : numBR(c.custo))
+  linha('TOTAL', '', '', '', numBR(r.totalCompras))
+  linha()
+  linha('PERDAS (quebra, vencimento...)')
+  linha('Data', 'Produto', 'Quantidade', 'Motivo', 'Valor')
+  for (const p of r.perdas) linha(dataCurta(p.quando), p.nome, p.qtd, p.motivo, numBR(p.valor))
+  linha('TOTAL', '', '', '', numBR(r.totalPerdas))
+  if (r.gaveta.length) {
+    linha()
+    linha('CONFERÊNCIA DA GAVETA')
+    linha('Dia', 'Troco inicial', 'Dinheiro recebido', 'Tinha que ter', 'Contado', 'Diferença')
+    for (const d of r.gaveta)
+      linha(diaComAno(d.dia), numBR(d.fundo), numBR(d.porForma.dinheiro || 0), numBR(d.esperado), numBR(d.contado), numBR(d.diferenca))
+  }
+  return '﻿' + L.join('\r\n')
+}
+
+function textoWhatsTF(r, { loja, mes }) {
+  const l = [`📄 *TF — ${loja}*`, `Mês: *${nomeMes(mes)}*`, '']
+  l.push(`Vendido: *${money(r.vendido)}*`)
+  l.push(`Recebido: *${money(r.recebido)}*`)
+  for (const f of r.formas) if (f.valor > 0.009) l.push(`  • ${f.nome}: ${money(f.valor)}`)
+  if (r.aReceber > 0.009) l.push(`A receber (comandas abertas): ${money(r.aReceber)}`)
+  l.push(`Vendas: ${r.nVendas} · Itens: ${r.itens} · Ticket médio: ${money(r.ticket)}`)
+  if (r.compras.length) l.push(`Compras de mercadoria: ${money(r.totalCompras)}`)
+  if (r.perdas.length) l.push(`Perdas: ${money(r.totalPerdas)}`)
+  l.push('', 'Planilha e PDF completos em anexo.')
+  return l.join('\n')
+}
+
+function AbaTF({ donoId, loja, cervejas, abertas, caixas, virada, diaAtual }) {
+  const hojeBar = diaAtual || diaAtualDoBar(caixas, virada)
+  const mesAtual = hojeBar.slice(0, 7)
+  const mesMin = somaMes(mesAtual, -12)
+  // quem manda pro contador no começo do mês quer o mês que passou
+  const [mes, setMes] = useState(() => somaMes(mesAtual, -1))
+  const primeira = `${mes}-01`
+  const fimDoMes = somaDia(`${somaMes(mes, 1)}-01`, -1)
+  const ultima = fimDoMes > hojeBar ? hojeBar : fimDoMes
+  const emAndamento = fimDoMes > hojeBar
+
+  const { dados, erro, recarregar } = useDadosTF(donoId, primeira, ultima)
+  const r = useMemo(
+    () =>
+      dados
+        ? montarTF({ dados, primeira, ultima, cervejas, abertas, caixasApp: caixas, virada, agora: Date.now() })
+        : null,
+    [dados, primeira, ultima, cervejas, abertas, caixas, virada]
+  )
+  const [geradoEm, setGeradoEm] = useState(() => Date.now())
+
+  // o papel (PDF) é uma cópia pendurada no <body>, como o cupom da comanda
+  useEffect(() => {
+    document.body.classList.add('tem-tf')
+    return () => document.body.classList.remove('tem-tf')
+  }, [])
+
+  const info = { loja, mes, primeira, ultima }
+  const nomeArquivo = `TF-${(loja || 'comanda').replace(/[^\w-]+/g, '-')}-${mes}`
+
+  function imprimir() {
+    setGeradoEm(Date.now())
+    setTimeout(() => window.print(), 80)
+  }
+  async function planilha() {
+    const csv = csvTF(r, info)
+    const arq = new File([csv], `${nomeArquivo}.csv`, { type: 'text/csv;charset=utf-8' })
+    // no celular abre o "compartilhar" (WhatsApp, e-mail...); no PC baixa o arquivo
+    if (navigator.canShare && navigator.canShare({ files: [arq] })) {
+      try {
+        await navigator.share({ files: [arq], title: `TF ${nomeMes(mes)}` })
+        return
+      } catch (e) {
+        if (e?.name === 'AbortError') return
+      }
+    }
+    const url = URL.createObjectURL(arq)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = arq.name
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 2000)
+  }
+  function whats() {
+    window.open('https://wa.me/?text=' + encodeURIComponent(textoWhatsTF(r, info)), '_blank')
+  }
+
+  return (
+    <main className="conteudo tf">
+      <div className="tf-topo">
+        <h2 className="tf-titulo">📄 TF — Relatório do mês pro contador</h2>
+        <div className="tf-mes">
+          <button onClick={() => setMes((m) => somaMes(m, -1))} disabled={mes <= mesMin} aria-label="Mês anterior">
+            ‹
+          </button>
+          <strong>{nomeMes(mes)}</strong>
+          <button onClick={() => setMes((m) => somaMes(m, 1))} disabled={mes >= mesAtual} aria-label="Próximo mês">
+            ›
+          </button>
+        </div>
+        {emAndamento && (
+          <p className="tf-aviso">Mês ainda em andamento — mostra até hoje ({diaComAno(ultima)}).</p>
+        )}
+      </div>
+
+      {!isConfigured ? (
+        <p className="tf-vazio">Supabase não configurado.</p>
+      ) : erro ? (
+        <div className="tf-erro">
+          ⚠️ Não consegui buscar o mês: {erro}
+          <button onClick={recarregar}>Tentar de novo</button>
+        </div>
+      ) : !r ? (
+        <p className="tf-vazio">Buscando o mês inteiro…</p>
+      ) : (
+        <>
+          <div className="tf-acoes">
+            <button onClick={imprimir}>🖨️ PDF / Imprimir</button>
+            <button onClick={planilha}>📊 Planilha (Excel)</button>
+            <button onClick={whats}>💬 Resumo no WhatsApp</button>
+          </div>
+          <FolhaTF r={r} {...info} geradoEm={geradoEm} />
+          {createPortal(
+            <div className="tf-folha">
+              <FolhaTF r={r} {...info} geradoEm={geradoEm} papel />
+            </div>,
+            document.body
+          )}
+        </>
+      )}
+    </main>
+  )
+}
+
+// O relatório em si — o mesmo na tela e no papel
+function FolhaTF({ r, loja, mes, primeira, ultima, geradoEm, papel = false }) {
+  const pct = (v) => (r.recebido > 0.009 ? `${Math.round((v / r.recebido) * 100)}%` : '—')
+  const Tabela = ({ children }) => <div className="tf-tabela-wrap"><table className="tf-tabela">{children}</table></div>
+  return (
+    <div className={'tf-doc' + (papel ? ' tf-papel' : '')}>
+      <header className="tf-cab">
+        <div>
+          <div className="tf-loja">{loja}</div>
+          <div className="tf-doc-titulo">TF — Relatório mensal pro contador</div>
+        </div>
+        <div className="tf-cab-dir">
+          <div><b>{nomeMes(mes)}</b></div>
+          <div>{diaComAno(primeira)} a {diaComAno(ultima)}</div>
+          <div className="tf-mini">Gerado em {new Date(geradoEm).toLocaleString('pt-BR')}</div>
+        </div>
+      </header>
+
+      <section className="tf-sec">
+        <h3>Resumo do mês</h3>
+        <div className="tf-cards">
+          <div className="tf-card destaque"><span>Vendido</span><strong>{money(r.vendido)}</strong></div>
+          <div className="tf-card destaque"><span>Recebido</span><strong>{money(r.recebido)}</strong></div>
+          <div className="tf-card"><span>A receber</span><strong>{money(r.aReceber)}</strong><em>{r.nAReceber} comanda(s) aberta(s)</em></div>
+          <div className="tf-card"><span>Vendas</span><strong>{r.nVendas}</strong><em>{r.nComanda} comandas · {r.nBalcao} balcão</em></div>
+          <div className="tf-card"><span>Itens vendidos</span><strong>{r.itens}</strong></div>
+          <div className="tf-card"><span>Ticket médio</span><strong>{money(r.ticket)}</strong></div>
+          {r.temCusto && (
+            <>
+              <div className="tf-card"><span>Custo da mercadoria vendida</span><strong>{money(r.custoVendido)}</strong><em>estimado{r.custoParcial ? ' · só produtos com custo' : ''}</em></div>
+              <div className="tf-card"><span>Lucro bruto</span><strong>{money(r.lucroBruto)}</strong><em>estimado</em></div>
+            </>
+          )}
+          <div className="tf-card"><span>Compras de mercadoria</span><strong>{money(r.totalCompras)}</strong><em>{r.compras.length} entrada(s)</em></div>
+          <div className="tf-card"><span>Perdas</span><strong>{money(r.totalPerdas)}</strong><em>{r.perdas.length} registro(s)</em></div>
+        </div>
+      </section>
+
+      <section className="tf-sec">
+        <h3>Recebido por forma de pagamento</h3>
+        <Tabela>
+          <thead><tr><th>Forma</th><th className="n">Valor</th><th className="n">%</th></tr></thead>
+          <tbody>
+            {r.formas.map((f) => (
+              <tr key={f.id}><td>{f.nome}</td><td className="n">{money(f.valor)}</td><td className="n">{pct(f.valor)}</td></tr>
+            ))}
+          </tbody>
+          <tfoot><tr><td>Total</td><td className="n">{money(r.recebido)}</td><td className="n">100%</td></tr></tfoot>
+        </Tabela>
+      </section>
+
+      <section className="tf-sec">
+        <h3>Movimento por dia</h3>
+        {r.dias.length === 0 ? (
+          <p className="tf-vazio">Nenhum movimento neste mês.</p>
+        ) : (
+          <Tabela>
+            <thead>
+              <tr>
+                <th>Dia</th>
+                <th className="n">Vendas</th>
+                <th className="n">Vendido</th>
+                {r.formas.map((f) => <th key={f.id} className="n">{f.nome}</th>)}
+                <th className="n">Recebido</th>
+              </tr>
+            </thead>
+            <tbody>
+              {r.dias.map((d) => (
+                <tr key={d.dia}>
+                  <td>{diaBonito(d.dia)} <span className="tf-sem">{diaSemana(d.dia)}</span></td>
+                  <td className="n">{d.nVendas}</td>
+                  <td className="n">{money(d.vendido)}</td>
+                  {r.colunas.map((k) => <td key={k} className="n">{d.porForma[k] ? money(d.porForma[k]) : '—'}</td>)}
+                  <td className="n">{money(d.recebido)}</td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr>
+                <td>Total</td>
+                <td className="n">{r.nVendas}</td>
+                <td className="n">{money(r.vendido)}</td>
+                {r.formas.map((f) => <td key={f.id} className="n">{money(f.valor)}</td>)}
+                <td className="n">{money(r.recebido)}</td>
+              </tr>
+            </tfoot>
+          </Tabela>
+        )}
+      </section>
+
+      <section className="tf-sec">
+        <h3>Produtos vendidos</h3>
+        {r.produtos.length === 0 ? (
+          <p className="tf-vazio">Nenhuma venda neste mês.</p>
+        ) : (
+          <Tabela>
+            <thead><tr><th>Produto</th><th className="n">Qtd</th><th className="n">Preço médio</th><th className="n">Total</th></tr></thead>
+            <tbody>
+              {r.produtos.map((p) => (
+                <tr key={p.nome}><td>{p.nome}</td><td className="n">{p.qtd}</td><td className="n">{money(p.total / p.qtd)}</td><td className="n">{money(p.total)}</td></tr>
+              ))}
+            </tbody>
+            <tfoot><tr><td>Total</td><td className="n">{r.itens}</td><td /><td className="n">{money(r.vendido)}</td></tr></tfoot>
+          </Tabela>
+        )}
+      </section>
+
+      <section className="tf-sec">
+        <h3>Compras / entradas de mercadoria</h3>
+        {r.compras.length === 0 ? (
+          <p className="tf-vazio">Nenhuma entrada de mercadoria lançada no Estoque neste mês.</p>
+        ) : (
+          <Tabela>
+            <thead><tr><th>Data</th><th>Produto</th><th className="n">Unid.</th><th className="n">Caixas</th><th className="n">Custo</th></tr></thead>
+            <tbody>
+              {r.compras.map((c, i) => (
+                <tr key={i}><td>{dataCurta(c.quando)}</td><td>{c.nome}</td><td className="n">{c.unidades}</td><td className="n">{c.caixas ?? '—'}</td><td className="n">{c.custo == null ? 'sem custo' : money(c.custo)}</td></tr>
+              ))}
+            </tbody>
+            <tfoot><tr><td colSpan={4}>Total</td><td className="n">{money(r.totalCompras)}</td></tr></tfoot>
+          </Tabela>
+        )}
+        {(r.comprasSemCusto > 0 || r.nIniciais > 0) && (
+          <p className="tf-nota">
+            {r.comprasSemCusto > 0 && `${r.comprasSemCusto} entrada(s) sem custo cadastrado ficaram fora do total. `}
+            {r.nIniciais > 0 && `${r.nIniciais} lançamento(s) de estoque inicial (cadastro do produto) não contam como compra.`}
+          </p>
+        )}
+      </section>
+
+      <section className="tf-sec">
+        <h3>Perdas (quebra, vencimento…)</h3>
+        {r.perdas.length === 0 ? (
+          <p className="tf-vazio">Nenhuma perda registrada neste mês.</p>
+        ) : (
+          <Tabela>
+            <thead><tr><th>Data</th><th>Produto</th><th className="n">Qtd</th><th>Motivo</th><th className="n">Valor</th></tr></thead>
+            <tbody>
+              {r.perdas.map((p, i) => (
+                <tr key={i}><td>{dataCurta(p.quando)}</td><td>{p.nome}</td><td className="n">{p.qtd}</td><td>{p.motivo || '—'}</td><td className="n">{money(p.valor)}</td></tr>
+              ))}
+            </tbody>
+            <tfoot><tr><td colSpan={4}>Total (preço de venda)</td><td className="n">{money(r.totalPerdas)}</td></tr></tfoot>
+          </Tabela>
+        )}
+      </section>
+
+      {r.gaveta.length > 0 && (
+        <section className="tf-sec">
+          <h3>Conferência da gaveta</h3>
+          <Tabela>
+            <thead><tr><th>Dia</th><th className="n">Troco</th><th className="n">Dinheiro</th><th className="n">Tinha que ter</th><th className="n">Contado</th><th className="n">Diferença</th></tr></thead>
+            <tbody>
+              {r.gaveta.map((d) => (
+                <tr key={d.dia}>
+                  <td>{diaBonito(d.dia)}</td>
+                  <td className="n">{money(d.fundo)}</td>
+                  <td className="n">{money(d.porForma.dinheiro || 0)}</td>
+                  <td className="n">{money(d.esperado)}</td>
+                  <td className="n">{money(d.contado)}</td>
+                  <td className={'n ' + (Math.abs(d.diferenca) < 0.01 ? '' : d.diferenca < 0 ? 'tf-neg' : 'tf-pos')}>
+                    {d.diferenca > 0.009 ? '+' : ''}{money(d.diferenca)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </Tabela>
+        </section>
+      )}
+
+      <section className="tf-sec tf-obs">
+        <h3>Observações</h3>
+        <ul>
+          <li><b>Vendido</b> é o que foi lançado nas comandas e no balcão no mês. <b>Recebido</b> é o dinheiro que entrou no mês, por forma de pagamento. Os dois podem diferir: comanda aberta num mês e paga no outro.</li>
+          <li>O dia do bar vai até a hora da virada (madrugada conta na noite anterior).</li>
+          <li>Relatório gerencial de vendas gerado pelo sistema de comandas — <b>não é documento fiscal</b>.</li>
+        </ul>
+      </section>
+    </div>
   )
 }
 

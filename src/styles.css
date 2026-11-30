@@ -4681,3 +4681,273 @@ input[type='number'] {
   border: 1px solid var(--card2);
   color: var(--muted);
 }
+
+/* ===== 📄 TF — relatório do mês pro contador (só o dono) ===== */
+.tf-topo {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.tf-titulo {
+  margin: 0;
+  font-size: 18px;
+  text-align: center;
+}
+.tf-mes {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.tf-mes strong {
+  font-size: 18px;
+  min-width: 190px;
+  text-align: center;
+}
+.tf-mes button {
+  width: 42px;
+  height: 42px;
+  border: none;
+  border-radius: 10px;
+  background: var(--card2);
+  color: var(--text);
+  font-size: 24px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.tf-mes button:disabled {
+  opacity: 0.3;
+}
+.tf-aviso {
+  margin: 0;
+  font-size: 13px;
+  color: var(--accent);
+}
+.tf-erro {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: center;
+  padding: 16px;
+  border-radius: 12px;
+  background: rgba(224, 83, 61, 0.15);
+  color: #fca5a5;
+  text-align: center;
+}
+.tf-erro button {
+  border: none;
+  border-radius: 10px;
+  padding: 10px 16px;
+  background: var(--card2);
+  color: var(--text);
+  font-weight: 700;
+}
+.tf-vazio {
+  color: var(--muted);
+  text-align: center;
+  font-size: 14px;
+  margin: 8px 0;
+}
+.tf-acoes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.tf-acoes button {
+  border: none;
+  border-radius: 12px;
+  padding: 14px 10px;
+  background: var(--accent);
+  color: var(--accent-dark);
+  font-size: 15px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.tf-acoes button:active {
+  transform: scale(0.97);
+}
+
+.tf-doc {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.tf-cab {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--card);
+}
+.tf-loja {
+  font-size: 18px;
+  font-weight: 900;
+  text-transform: uppercase;
+}
+.tf-doc-titulo {
+  font-size: 13px;
+  color: var(--muted);
+}
+.tf-cab-dir {
+  text-align: right;
+  font-size: 13px;
+}
+.tf-mini {
+  font-size: 11px;
+  color: var(--muted);
+}
+.tf-sec h3 {
+  margin: 0 0 8px;
+  font-size: 15px;
+  color: var(--accent);
+}
+.tf-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+}
+.tf-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--card);
+}
+.tf-card span {
+  font-size: 12px;
+  color: var(--muted);
+}
+.tf-card strong {
+  font-size: 18px;
+}
+.tf-card em {
+  font-size: 11px;
+  font-style: normal;
+  color: var(--muted);
+}
+.tf-card.destaque strong {
+  color: var(--accent);
+  font-size: 21px;
+}
+.tf-tabela-wrap {
+  overflow-x: auto;
+  border-radius: 12px;
+  background: var(--card);
+}
+.tf-tabela {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.tf-tabela th,
+.tf-tabela td {
+  padding: 8px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--card2);
+}
+.tf-tabela th {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 700;
+}
+.tf-tabela .n {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.tf-tabela tfoot td {
+  font-weight: 800;
+  border-bottom: none;
+}
+.tf-sem {
+  color: var(--muted);
+  font-size: 11px;
+}
+.tf-neg {
+  color: #fca5a5;
+}
+.tf-pos {
+  color: #86efac;
+}
+.tf-nota {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.tf-obs ul {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+/* No papel: só a folha do TF, em branco e preto, tamanho A4 */
+.tf-folha {
+  display: none;
+}
+@media print {
+  body.tem-tf:not(.tem-cupom) > *:not(.tf-folha) {
+    display: none !important;
+  }
+  body.tem-tf:not(.tem-cupom) .tf-folha {
+    display: block;
+    padding: 8mm;
+    color: #000;
+    background: #fff;
+    font-family: Arial, Helvetica, sans-serif;
+  }
+  .tf-papel,
+  .tf-papel * {
+    color: #000 !important;
+    background: #fff !important;
+  }
+  .tf-papel {
+    gap: 10px;
+  }
+  .tf-papel .tf-cab {
+    padding: 0 0 8px;
+    border-radius: 0;
+    border-bottom: 2px solid #000;
+  }
+  .tf-papel .tf-cards {
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+  }
+  .tf-papel .tf-card {
+    border: 1px solid #999;
+    padding: 6px 8px;
+  }
+  .tf-papel .tf-card strong {
+    font-size: 14px;
+  }
+  .tf-papel .tf-tabela-wrap {
+    overflow: visible;
+    border-radius: 0;
+  }
+  .tf-papel .tf-tabela {
+    font-size: 11px;
+    white-space: normal;
+  }
+  .tf-papel .tf-tabela th,
+  .tf-papel .tf-tabela td {
+    padding: 3px 6px;
+    border-bottom: 1px solid #ccc;
+  }
+  .tf-papel .tf-tabela thead th {
+    border-bottom: 1.5px solid #000;
+  }
+  .tf-papel .tf-tabela tfoot td {
+    border-top: 1.5px solid #000;
+  }
+  .tf-papel .tf-sec h3 {
+    break-after: avoid;
+  }
+  .tf-papel .tf-tabela tr {
+    break-inside: avoid;
+  }
+}
