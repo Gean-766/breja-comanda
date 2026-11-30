@@ -985,8 +985,7 @@ button:active {
   cursor: pointer;
   transition: transform 0.15s;
 }
-.ri-mais:active,
-.ri-mais.pulso {
+.ri-mais:active {
   transform: scale(0.85);
 }
 .resumo-total {
