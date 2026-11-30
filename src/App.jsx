@@ -877,11 +877,28 @@ export default function App({
     return m
   }, [temEstoque, cervejas, entradas, consumos, perdas])
 
+  // Dois "Daison" abertos ao mesmo tempo confundem na hora de fechar. Enquanto
+  // a comanda não for encerrada, o nome fica reservado: o segundo precisa de
+  // algo a mais ("Daison - Mesa"). Compara sem maiúscula, acento ou espaço extra.
+  const chaveNome = (s) =>
+    (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim()
+  function nomeRepetido(nome, ignorarId = null) {
+    const k = chaveNome(nome)
+    const igual = clientes.find((c) => c.aberto !== false && c.id !== ignorarId && chaveNome(c.nome) === k)
+    if (!igual) return false
+    mostrarToast(
+      `⚠️ Já tem uma comanda aberta "${igual.nome}". Coloca algo pra diferenciar, ex: "${nome} - Mesa"`,
+      { tipo: 'erro' }
+    )
+    return true
+  }
+
   async function adicionarPessoa() {
     let nome = novoNome.trim()
     if (!nome) return
     // no modo mesa, "3" vira "Mesa 3" (mas deixa passar texto livre tipo "Balcão")
     if (modoMesa && /^\d+$/.test(nome)) nome = 'Mesa ' + nome
+    if (nomeRepetido(nome)) return // o nome continua no campo pra completar
     const { data, error } = await supabase
       .from('clientes')
       .insert(carimbo({ nome }))
@@ -1064,6 +1081,7 @@ export default function App({
     const cli = clientes.find((c) => c.id === cliente_id)
     const antes = cli?.nome
     if (nome === antes) return
+    if (nomeRepetido(nome, cliente_id)) return
     setClientes((cs) => cs.map((c) => (c.id === cliente_id ? { ...c, nome } : c)))
     const { error } = await supabase.from('clientes').update({ nome }).eq('id', cliente_id)
     if (error) {
