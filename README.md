@@ -47,3 +47,30 @@ Abra o endereço que aparecer (ex: http://localhost:5173).
 4. **Deploy**. A Vercel te dá o link final.
 
 > Framework: Vite. Build: `npm run build`. Saída: `dist` (a Vercel detecta sozinha).
+
+## 📄 TF — Relatório do mês pro contador
+
+Aba **📄 TF**, só pro login de **dono** (o garçom não vê). Escolhe o mês e sai
+em **PDF** (imprimir → salvar em PDF), **planilha** (CSV que o Excel abre) e
+**resumo no WhatsApp**. Traz: vendido x recebido, recebido por forma de
+pagamento, movimento dia a dia, produtos vendidos, compras de mercadoria
+(entradas do Estoque), perdas e conferência da gaveta.
+
+É relatório **gerencial**, não documento fiscal. Usa as mesmas contas do
+Relatório (`calcularCaixa`), então os dois sempre batem.
+
+### O que falta fazer (próximos passos)
+- [ ] **Confirmar com o contador o que é o "TF"** e pedir um exemplo de um mês
+      já enviado, pra deixar o relatório igualzinho ao que ele espera.
+- [ ] Descobrir se a empresa é **MEI** ou **Simples Nacional**. Se for MEI, dá
+      pra gerar o "Relatório Mensal das Receitas Brutas" no modelo oficial.
+- [ ] Descobrir se a empresa **emite nota fiscal** hoje (outro sistema ou
+      maquininha). Se precisar, o próximo passo é emitir **NFC-e** pelo app e
+      mandar os **XML** pro contador todo mês. Projeto grande: precisa de
+      certificado digital, integração com a SEFAZ do estado e um serviço pago.
+- [ ] Ver se o estado exige **Sintegra / SPED** (muda de estado pra estado).
+- [ ] Testar com dados reais: abrir o TF no site com o login de dono, salvar
+      o PDF e abrir a planilha no Excel.
+- [ ] (Opcional) Mandar o TF pro contador sozinho todo começo de mês (e-mail).
+- [ ] (Opcional) Travar também o "desfazer fechamento" no Histórico quando já
+      existir outra comanda aberta com o mesmo nome.
