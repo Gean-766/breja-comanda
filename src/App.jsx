@@ -2343,6 +2343,29 @@ function Detalhe({ cliente, loja = 'Comanda', cervejas, consumos, resumo, parcia
     return [...map.values()].sort((a, b) => b.qtd - a.qtd)
   }, [consumos])
 
+  // "+" do Resumo: lança mais 1 do mesmo produto direto, sem abrir a pasta.
+  // Usa o produto cadastrado (preço atual + aviso de estoque). Se acabou no
+  // estoque, abre a mesma confirmação de sempre, que mostra o aviso.
+  const [maisPulso, setMaisPulso] = useState(null) // só p/ a animação do "+"
+  function maisUm(beerNome) {
+    const c = cervejas.find((x) => reprDe(x) === beerNome)
+    if (c && avisoEstoque(estoque.get(c.id), 1)) {
+      setQtd(1)
+      setConfirmar(c)
+      return
+    }
+    if (c) {
+      onAdd(cliente.id, c, 1)
+    } else {
+      // produto foi apagado do cadastro: repete com o preço do último lançamento
+      const ult = consumos.find((co) => co.beer_nome === beerNome)
+      if (!ult) return
+      onAdd(cliente.id, { nome: beerNome, preco: ult.preco_unit }, 1)
+    }
+    setMaisPulso(beerNome)
+    setTimeout(() => setMaisPulso((p) => (p === beerNome ? null : p)), 400)
+  }
+
   // conta dividida: quanto já pagaram e quanto falta
   const pago = parciais.reduce((s, p) => s + Number(p.valor || 0), 0)
   const falta = Math.max(0, resumo.total - pago)
@@ -2678,6 +2701,13 @@ function Detalhe({ cliente, loja = 'Comanda', cervejas, consumos, resumo, parcia
                   <span className="ri-qtd">{it.qtd}×</span>
                   <span className="ri-nome">{it.nome}</span>
                   <span className="ri-total">{money(it.total)}</span>
+                  <button
+                    className={'ri-mais' + (maisPulso === it.nome ? ' pulso' : '')}
+                    onClick={() => maisUm(it.nome)}
+                    aria-label={`Mais 1 ${it.nome}`}
+                  >
+                    +
+                  </button>
                 </div>
               ))}
 
